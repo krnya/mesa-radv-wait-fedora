@@ -76,7 +76,7 @@ def choose():
         print(f"Fedora {upstream['nvr']}, patch SHA256 {sha(PATCH)}")
         if build is None:
             print("Already published, skipping both builds.")
-            return "skip", upstream
+            return "skip", dict(upstream, custom=previous["custom"])
         if not fp and not dry and os.environ.get("EVENT") == "schedule":
             print("No production fingerprint configured. Only tracking Fedora.")
             return "skip", upstream

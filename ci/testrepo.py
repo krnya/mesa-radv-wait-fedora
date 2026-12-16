@@ -1,5 +1,6 @@
 """Unprivileged with respect to GitHub. All installation happens in a disposable Fedora root."""
 import json
+import os
 import shutil
 import subprocess as sp
 import sys
@@ -9,6 +10,9 @@ from pathlib import Path
 from fedora import (ARCHES, EXPECTED, KEY, PATCH, ROOT, fedora_key, fetch, parallel, require, run,
                     sha, signed_path, verify_rpms)
 from repo import CURRENT, INPUT, PUBLIC, SITE, WORK, assemble, inventory
+
+sys.path.insert(0, str(ROOT))
+import dnf_policy as policy
 
 SUITE = sorted(f"{n}.{a}" for a in ARCHES for n in EXPECTED[a])
 
@@ -77,7 +81,7 @@ def check_icds(root):
             require(f.read(5) == b"\x7fELF" + (b"\x02" if bits == "64" else b"\x01"), f"Wrong ELF {arch}")
 
 
-def transaction(plan):
+def transaction(plan, live=False):
     root = Path("/tmp/fedora-client")
     root.mkdir()
     dnf = ["dnf5", "-y", "--use-host-config", "--releasever=45", "--installroot", root,
@@ -90,24 +94,29 @@ def transaction(plan):
         expect = {f"{p} {plan['version']}-{release}" for p in SUITE}
         require(set(values.splitlines()) == expect, f"Wrong installed set: {values}")
         check_icds(root)
+        sp.run([*dnf, "check"], check=True)
 
     # Exercise the actual shipped client configuration with only the URL redirected.
     stock_nevras = [f"{n}-{plan['version']}-{plan['release']}.{a}"
                     for a in ARCHES for n in sorted(EXPECTED[a])]
     sp.run([*dnf, "--repo=fedora", "--repo=updates", "install", *stock_nevras], check=True)
     installed(plan["release"])
-    Path("/etc/pki/rpm-gpg").mkdir(parents=True, exist_ok=True)
-    Path("/etc/yum.repos.d").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SITE / PUBLIC, Path("/etc/pki/rpm-gpg") / PUBLIC)
-    shutil.copyfile(SITE / "radv-wait.repo", "/etc/yum.repos.d/radv-wait.repo")
-    # Exercise the shipped DNF hook in this alternate installroot as well.
-    hook = Path("/etc/dnf/libdnf5-plugins/actions.d/radv-wait.actions")
-    hook.write_text((SITE / hook.name).read_text().replace("enabled=host-only", "enabled=1"))
-    guard = Path("/usr/local/libexec/radv-wait-guard")
-    guard.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SITE / guard.name, guard)
-    custom = [*dnf, "--setopt=radv-wait.skip_if_unavailable=False",
-              f"--setopt=radv-wait.baseurl={CURRENT.as_uri()}/"]
+    custom = list(dnf)
+    if live:
+        sp.run([ROOT / "install-fedora.sh", os.environ["RPM_FINGERPRINT"]], check=True)
+    else:
+        Path("/etc/pki/rpm-gpg").mkdir(parents=True, exist_ok=True)
+        Path("/etc/yum.repos.d").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SITE / PUBLIC, Path("/etc/pki/rpm-gpg") / PUBLIC)
+        shutil.copyfile(SITE / "radv-wait.repo", "/etc/yum.repos.d/radv-wait.repo")
+        policy.OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
+        policy.OVERRIDE.write_text(policy.render(policy.names(SITE / "radv-wait.repo")))
+        custom.append(f"--setopt=radv-wait.baseurl={CURRENT.as_uri()}/")
+    require(not run(*dnf, "-q", "--repo=fedora", "--repo=updates", "repoquery", "--available", *SUITE),
+            "DNF still sees unpatched Fedora candidates")
+    candidates = run(*custom, "-q", "--repo=radv-wait", *policy.QUERY)
+    policy.check(policy.names(ROOT / "radv-wait.repo"), candidates,
+                 run("rpm", "--root", root, "-qa", "--qf", "%{NAME}.%{ARCH} %{EPOCHNUM} %{VERSION} %{RELEASE}\n"))
     sp.run([*custom, "--refresh", "upgrade"], check=True)
     installed(plan["custom"])
     # Even an optional leaf with no exact Mesa requirement must not mix builds.
@@ -120,12 +129,10 @@ def transaction(plan):
     require(mixed.returncode != 0 and "conflict" in mixed.stderr.lower() and leaf in mixed.stderr,
             f"Expected explicit RPM conflict on a partial downgrade: {mixed.stderr}")
     installed(plan["custom"])
-    denied = sp.run([*(arg for arg in dnf if arg != "-y"), "--disable-repo=radv-wait", "--assumeno", "distro-sync", *SUITE],
-                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
-    require("RADV wait:" in denied.stdout, f"DNF did not block stock Mesa: {denied.stdout[-2000:]}")
+    sp.run([*dnf, "--repo=fedora", "--repo=updates", "distro-sync"], check=True)
     installed(plan["custom"])
-    hook.unlink()
-    sp.run([*dnf, "--disable-repo=radv-wait", "distro-sync", *SUITE], check=True)
+    sp.run([*dnf, "--repo=fedora", "--repo=updates", "--setopt=disable_excludes=fedora,updates",
+            "distro-sync", *SUITE], check=True)
     installed(plan["release"])
 
 
@@ -146,5 +153,7 @@ if __name__ == "__main__":
     plan = json.loads((WORK / "plan.json").read_text())
     if sys.argv[1:] == ["stock"]:
         check_packages(plan, stock_only=True)
+    elif sys.argv[1:] == ["live"]:
+        transaction(plan, live=True)
     else:
         test(plan)

@@ -12,6 +12,8 @@ on:
       - 'radv-navi10-prefetch-wait.patch'
       - 'radv-wait*'
       - 'mesa-status'
+      - 'dnf_policy.py'
+      - 'install-fedora.sh'
   workflow_dispatch:
     inputs:
       bootstrap:

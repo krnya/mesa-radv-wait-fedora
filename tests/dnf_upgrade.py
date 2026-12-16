@@ -112,6 +112,11 @@ def exercise(tmp):
     verify(OLD, WAIT, OLD, OLD)
     command("upgrade")
     verify(OLD, WAIT, OLD, NEW)
+    command("--disable-repo=radv-wait", "distro-sync", "mesa-*")
+    verify(OLD, WAIT, OLD, NEW)
+    require("radv-wait" in command(f"--setopt=radv-wait.baseurl={(tmp / 'missing').as_uri()}/",
+                                   "--refresh", "upgrade", fail=True), "Unavailable repo silently ignored")
+    verify(OLD, WAIT, OLD, NEW)
     command(f"--setopt=radv-wait.baseurl={(tmp / 'next').as_uri()}/", "--refresh", "upgrade")
     verify(NEW, WAIT, NEW, NEW)
     command("--repo=fedora", "--repo=updates", "--setopt=disable_excludes=fedora,updates",
@@ -120,5 +125,7 @@ def exercise(tmp):
 
 
 if __name__ == "__main__":
+    require(Path("/.dockerenv").exists() and not policy.OVERRIDE.exists(),
+            "Run only in a fresh Docker container")
     with tempfile.TemporaryDirectory() as work:
         exercise(Path(work))

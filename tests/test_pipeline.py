@@ -11,6 +11,9 @@ import fedora
 import plan
 import repo
 
+sys.path.insert(0, str(fedora.ROOT))
+import dnf_policy as policy
+
 UPSTREAM = dict(version="26.3.2", release="2.fc45", source_sha256="a" * 64, patch="b" * 64)
 CUSTOM = "2.fc45^rdnawait.1"
 STATUS = runpy.run_path(str(fedora.ROOT / "mesa-status"))["classify"]
@@ -71,21 +74,20 @@ class Pipeline(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("rpm"), "Real librpm runs in the Fedora 45 CI gate")
 class FedoraRPM(unittest.TestCase):
-    def test_strict_updates(self):
-        guard = runpy.run_path(str(fedora.ROOT / "radv-wait-guard"))
-        self.assertEqual(guard["EXPECTED"], {(n, a) for a in fedora.ARCHES for n in fedora.EXPECTED[a]})
-        check = guard["decision"]
-        ours = [dict(name=n, arch=a, epoch="0", version="26.3.2", release=CUSTOM, repo_id="radv-wait")
-                for n, a in sorted(guard["EXPECTED"])]
-        fed = dict(ours[0], release="2.fc45", repo_id="updates")
-        self.assertIsNone(check(ours + [fed], ours))
-        self.assertTrue(check(ours, [fed]))
-        self.assertTrue(check(ours[:-1], []))
-        self.assertTrue(check([fed], []))
-        self.assertTrue(check(ours + [dict(fed, release="2.fc45.1")], []))
-        self.assertTrue(check(ours + [dict(fed, version="26.3.3")], ours))
-        self.assertIsNone(check(ours, [dict(fed, name="mesa-libGLU")]))
-
+    def test_setup_candidates(self):
+        names = policy.names(fedora.ROOT / "radv-wait.repo")
+        packages = [f"{n}.{a} 0 26.3.2 {CUSTOM}" for a in fedora.ARCHES for n in fedora.EXPECTED[a]]
+        good = "\n".join(packages)
+        policy.check(names, good, "mesa-vulkan-drivers.x86_64 0 26.3.2 2.fc45")
+        policy.check(names, good, good)
+        policy.check(names, good, "mesa-libGLU.i686 0 50 1.fc45")
+        for bad in (good.replace(CUSTOM, "2.fc45"), good.replace(CUSTOM, CUSTOM + "0", 1),
+                    "\n".join(packages[:-1]), good.replace(" 0 ", " 1 ")):
+            with self.assertRaises(ValueError):
+                policy.check(names, bad, "")
+        for newer in ("0 26.3.2 2.fc45.1", "0 26.3.3 1.fc45", "1 26.3.2 1.fc45"):
+            with self.assertRaises(ValueError):
+                policy.check(names, good, "mesa-vulkan-drivers.i686 " + newer)
 
     def test_evr(self):
         prev = plan.next_build(UPSTREAM, None)

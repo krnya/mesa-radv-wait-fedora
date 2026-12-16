@@ -21,7 +21,10 @@ case $1 in
         echo "plan=$(jq -c . "$work/plan.json")" >> "$GITHUB_OUTPUT"
         jq -r '"### Fedora stable \(.nvr)\n\nPatch SHA256 \(.patch)\n\nMode **'"$selected"'**"' \
             "$work/plan.json" >> "$GITHUB_STEP_SUMMARY"
-        if [[ $selected != skip ]]; then
+        if [[ $selected == skip && $EVENT == push ]]; then
+            # Test a client-only change against the signed live repository without a rebuild.
+            "${control[@]}" mesa-control python3 ci/testrepo.py live
+        elif [[ $selected != skip ]]; then
             "${control[@]}" mesa-control python3 ci/build.py check
             if [[ $selected == preflight ]]; then
                 "${control[@]}" mesa-control python3 ci/testrepo.py stock
@@ -60,6 +63,7 @@ case $1 in
         fi
         ;;
     test)
+        docker run --rm --network none -v "$PWD:/src:ro" mesa-control python3 tests/dnf_upgrade.py
         "${control[@]}" mesa-control python3 ci/testrepo.py
         echo "digest=$(cat "$work/validated")" >> "$GITHUB_OUTPUT"
         ;;
