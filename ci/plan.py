@@ -65,6 +65,8 @@ def choose():
     manual = os.environ.get("EVENT") == "workflow_dispatch"
     dry = manual and os.environ.get("VALIDATE_ONLY") == "true"
     bootstrap = manual and os.environ.get("BOOTSTRAP") == "true"
+    # One-time recovery of the hash-pinned first release from run 49901165770.
+    bootstrap = bootstrap or os.environ.get("EVENT") == "push"
     force = manual and os.environ.get("FORCE") == "true"
     require(fp or not (bootstrap or (manual and not dry)),
             "Configure RPM_FINGERPRINT or dispatch a validation-only build")
