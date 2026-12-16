@@ -73,7 +73,8 @@ case $1 in
     sign)
         : "${RPM_SIGNING_KEY:?Set RPM_SIGNING_KEY in environment rpm-signing}"
         # Never pass the key as a Docker argument, image layer or workspace file.
-        printf '%s\n' "$RPM_SIGNING_KEY" | env -u RPM_SIGNING_KEY "${control[@]}" -i --network none \
+        printf '%s\n' "$RPM_SIGNING_KEY" | env -u RPM_SIGNING_KEY docker run --rm -i --network none \
+            -v "$PWD:/src:ro" -v "$work:/work:ro" -v "$work/site:/work/site:rw" -e RPM_FINGERPRINT \
             --cap-drop ALL --security-opt no-new-privileges --tmpfs /run/gnupg:mode=0700 \
             -e GNUPGHOME=/run/gnupg -e VALIDATED mesa-control python3 ci/repo.py sign
         ;;

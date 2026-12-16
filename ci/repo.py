@@ -44,6 +44,8 @@ def stage(plan):
         tmp = Path(t)
         previous, base = live(tmp, fingerprint, plan["base"] == "initial")
         require(base == plan["base"], "Concurrent deployment detected")
+        # The offline signer can only write inside this directory, even on first publish.
+        SITE.mkdir(mode=0o755)
         if previous:
             files = filenames(previous)
             require(files.keys() == previous["files"].keys() and

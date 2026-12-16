@@ -1,6 +1,7 @@
 import importlib.util
 import runpy
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,17 @@ STATUS = runpy.run_path(str(fedora.ROOT / "mesa-status"))["classify"]
 
 
 class Pipeline(unittest.TestCase):
+    def test_initial_stage_prepares_signing_directory(self):
+        with tempfile.TemporaryDirectory() as work:
+            site = Path(work) / "site"
+            with (patch.object(repo, "SITE", site),
+                  patch.object(repo, "OLD", Path(work) / "previous.json"),
+                  patch.dict(repo.os.environ, RPM_FINGERPRINT="F" * 40),
+                  patch.object(repo, "live", return_value=(None, "initial"))):
+                repo.stage({"base": "initial"})
+            self.assertTrue(site.is_dir())
+            self.assertEqual(list(site.iterdir()), [])
+
     def test_inventory(self):
         names = repo.filenames(dict(UPSTREAM, custom=CUSTOM))
         self.assertEqual(len(names), 26)
