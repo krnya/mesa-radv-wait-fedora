@@ -1,0 +1,27 @@
+name: Fedora 45 DNF policy
+on:
+  push:
+    branches: ['main']
+    paths:
+      - '.github/workflows/dnf.yml'
+      - 'ci/Dockerfile'
+      - 'dnf_policy.py'
+      - 'install-fedora.sh'
+      - 'radv-wait.repo'
+      - 'tests/dnf_upgrade.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: ci/run init
+      - name: Test stock exclusion, dependency resolution, catch-up and rollback
+        run: docker run --rm --network none -v "$PWD:/src:ro" mesa-control python3 tests/dnf_upgrade.py
