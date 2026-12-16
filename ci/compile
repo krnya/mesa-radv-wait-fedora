@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Inside the native Fedora buildroot. Only this process compiles Mesa.
+set -euo pipefail
+[[ $(uname -m) == "$ARCH" && $(rpm --eval '%{fedora}') == 45 ]]
+rpm -q rpm-build gcc llvm-devel
+gcc -dumpmachine | grep "^$ARCH-"
+target=-ba
+if [[ $MODE == preflight ]]; then target=-bp; fi
+rpmbuild "$target" --target "$ARCH" --define "_host $ARCH-redhat-linux-gnu" \
+    --define "_host_cpu $ARCH" --define '_topdir /builddir' \
+    --define "_smp_build_ncpus $JOBS" --define "_smp_build_nthreads $JOBS" \
+    --define "_smp_mflags -j$JOBS" --define '_buildhost github-actions' \
+    --define 'vendor RADV Navi10 downstream' --define 'packager RADV Navi10 downstream' \
+    /builddir/SOURCES/mesa.spec

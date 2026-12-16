@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""Read the installed RPM database. No root privileges or network needed."""
+import re
+import subprocess
+import sys
+
+
+def classify(rows):
+    entries = []
+    for row in rows.splitlines():
+        name, arch, version, release, source = row.split()
+        if (re.fullmatch(r"mesa-[0-9][^-]*-[^-]+\.src\.rpm", source) or
+                name == "mesa-vulkan-drivers") and not name.endswith(("-debuginfo", "-debugsource")):
+            entries.append((name, arch, version, release, source))
+    if not entries:
+        return "ABSENT", []
+    builds = {e[2:] for e in entries}
+    state = "MIXED"
+    if len(builds) == 1:
+        v, r, src = builds.pop()
+        if src == f"mesa-{v}-{r}.src.rpm":
+            if re.fullmatch(r"\d+(?:\.\d+)*\.fc45(?:\.\d+)*\^rdnawait\.[1-9]\d*", r):
+                state = "PATCHED"
+            elif re.fullmatch(r"\d+(?:\.\d+)*\.fc45(?:\.\d+)*", r):
+                state = "STOCK"
+            else:
+                state = "UNKNOWN"
+    return state, sorted(entries)
+
+
+if __name__ == "__main__":
+    rows = subprocess.check_output(
+        ["rpm", "-qa", "--qf", "%{NAME} %{ARCH} %{VERSION} %{RELEASE} %{SOURCERPM}\n"], text=True)
+    state, entries = classify(rows)
+    print(state)
+    for name, arch, version, release, source in entries:
+        print(f"{name}.{arch} {version}-{release} ({source})")
+    for arch in ("x86_64", "i686"):
+        if not any(n == "mesa-vulkan-drivers" and a == arch for n, a, *_ in entries):
+            print(f"RADV {arch}: absent")
+    sys.exit(0 if state in ("STOCK", "PATCHED") else 1)

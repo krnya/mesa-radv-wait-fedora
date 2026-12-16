@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Run only on a fresh GitHub-hosted Linux VM. No privileged containers or host chroots.
+set -euo pipefail
+[[ ${RUNNER_ENVIRONMENT:-} == github-hosted && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
+work="$RUNNER_TEMP/mesa"
+mkdir -p "$work"
+if [[ -n ${PLAN:-} ]]; then
+    printf '%s\n' "$PLAN" > "$work/plan.json"
+fi
+control=(docker run --rm -v "$PWD:/src:ro" -v "$work:/work" -e RPM_FINGERPRINT)
+case $1 in
+    init)
+        docker build --pull --tag mesa-control - < ci/Dockerfile
+        ;;
+    check)
+        "${control[@]}" mesa-control python3 -c 'import rpm'
+        "${control[@]}" mesa-control python3 -m unittest discover -s tests -v
+        "${control[@]}" -e EVENT -e VALIDATE_ONLY -e FORCE -e BOOTSTRAP mesa-control python3 ci/plan.py
+        selected=$(cat "$work/mode")
+        echo "mode=$selected" >> "$GITHUB_OUTPUT"
+        echo "plan=$(jq -c . "$work/plan.json")" >> "$GITHUB_OUTPUT"
+        jq -r '"### Fedora stable \(.nvr)\n\nPatch SHA256 \(.patch)\n\nMode **'"$selected"'**"' \
+            "$work/plan.json" >> "$GITHUB_STEP_SUMMARY"
+        if [[ $selected != skip ]]; then
+            "${control[@]}" mesa-control python3 ci/build.py check
+            if [[ $selected == preflight ]]; then
+                "${control[@]}" mesa-control python3 ci/testrepo.py stock
+            fi
+        fi
+        ;;
+    build)
+        [[ $ARCH == i686 || $ARCH == x86_64 ]]
+        [[ $MODE == preflight || $MODE == publish || $MODE == validate ]]
+        # GitHub's smallest private runner has 2 cores and 7 GiB of RAM.
+        jobs=$(nproc)
+        if (( jobs > 4 )); then jobs=4; fi
+        if (( $(awk '/MemTotal/ {print $2}' /proc/meminfo) < 12000000 )); then jobs=2; fi
+        if (( $(df -Pk "$work" | awk 'END {print $4}') < 30000000 )); then
+            # Reclaim only preinstalled SDKs on this disposable runner.
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+        fi
+        df -h "$work"
+        free -h
+        (( $(df -Pk "$work" | awk 'END {print $4}') >= 24000000 ))
+        "${control[@]}" mesa-control python3 ci/build.py "$ARCH"
+        sudo tar -C "$work/root" --numeric-owner --exclude=./dev --exclude=./proc --exclude=./sys \
+            -cf - . | docker import - "mesa-build:$ARCH"
+        docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            -v "$work/top:/builddir" -v "$PWD/ci/compile:/compile:ro" \
+            -u 10001:10001 -e HOME=/builddir -e LC_ALL=C.UTF-8 -w /builddir/SOURCES \
+            -e ARCH -e MODE -e JOBS="$jobs" "mesa-build:$ARCH" /usr/bin/setarch "$ARCH" /bin/bash /compile
+        if [[ $MODE != preflight ]]; then
+            mkdir -p "$work/packages"
+            find "$work/top/RPMS" -name "*.rpm" ! -name '*-debuginfo-*' ! -name '*-debugsource-*' \
+                -type f -exec cp -t "$work/packages" -- {} +
+            if [[ $ARCH == x86_64 ]]; then
+                cp "$work"/top/SRPMS/*.src.rpm "$work/packages/"
+            fi
+            du -sh "$work/packages"
+        fi
+        ;;
+    test)
+        "${control[@]}" mesa-control python3 ci/testrepo.py
+        echo "digest=$(cat "$work/validated")" >> "$GITHUB_OUTPUT"
+        ;;
+    stage|recheck)
+        "${control[@]}" mesa-control python3 ci/repo.py "$1"
+        ;;
+    sign)
+        : "${RPM_SIGNING_KEY:?Set RPM_SIGNING_KEY in environment rpm-signing}"
+        # Never pass the key as a Docker argument, image layer or workspace file.
+        printf '%s\n' "$RPM_SIGNING_KEY" | env -u RPM_SIGNING_KEY "${control[@]}" -i --network none \
+            --cap-drop ALL --security-opt no-new-privileges --tmpfs /run/gnupg:mode=0700 \
+            -e GNUPGHOME=/run/gnupg -e VALIDATED mesa-control python3 ci/repo.py sign
+        ;;
+    archive)
+        tar -C "$work/site" --hard-dereference -cf "$RUNNER_TEMP/artifact.tar" .
+        ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,56 @@
+diff --git a/src/amd/vulkan/radv_cmd_buffer.h b/src/amd/vulkan/radv_cmd_buffer.h
+--- a/src/amd/vulkan/radv_cmd_buffer.h
++++ b/src/amd/vulkan/radv_cmd_buffer.h
+@@ -454,6 +454,7 @@ struct radv_cmd_stream {
+    struct ac_tracked_regs tracked_regs;
+ 
+    enum amd_ip_type hw_ip;
++   bool gfx_prefetch_pending;
+ 
+    struct ac_buffered_sh_regs buffered_sh_regs;
+ };
+diff --git a/src/amd/vulkan/radv_cs.c b/src/amd/vulkan/radv_cs.c
+--- a/src/amd/vulkan/radv_cs.c
++++ b/src/amd/vulkan/radv_cs.c
+@@ -61,6 +61,7 @@ radv_init_cmd_stream(const struct radv_device *device, struct radv_cmd_stream *cs, const enum amd_ip_type ip_type)
+ 
+    cs->buffered_sh_regs.num = 0;
+    cs->hw_ip = ip_type;
++   cs->gfx_prefetch_pending = false;
+ 
+    ac_init_tracked_regs(&cs->tracked_regs, &pdev->info, false);
+ }
+diff --git a/src/amd/vulkan/radv_cp_dma.c b/src/amd/vulkan/radv_cp_dma.c
+--- a/src/amd/vulkan/radv_cp_dma.c
++++ b/src/amd/vulkan/radv_cp_dma.c
+@@ -160,6 +160,13 @@ radv_cs_cp_dma_prefetch(const struct radv_device *device, struct radv_cmd_stream *cs, uint64_t va, unsigned size)
+    radeon_emit(aligned_va >> 32); /* DST_ADDR_HI [31:0] */
+    radeon_emit(command);
+    radeon_end();
++
++   if (pdev->info.family == CHIP_NAVI10 && cs->hw_ip == AMD_IP_GFX) {
++      cs->gfx_prefetch_pending = true;
++
++      /* A CP_SYNC added to an earlier DMA packet would miss this prefetch. */
++      ws->cs_set_last_cp_dma_header(cs->b, NULL);
++   }
+ }
+ 
+ static void
+@@ -312,3 +319,4 @@ radv_cp_dma_wait_for_idle(struct radv_cmd_buffer *cmd_buffer)
+    cmd_buffer->state.dma_is_busy = false;
++   cmd_buffer->cs->gfx_prefetch_pending = false;
+    device->ws->cs_set_last_cp_dma_header(cmd_buffer->cs->b, NULL);
+ }
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -8993,6 +8993,8 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
+       /* Make sure CP DMA is idle at the end of IBs because the kernel
+        * doesn't wait for it.
+        */
++      if (cs->gfx_prefetch_pending)
++         cmd_buffer->state.dma_is_busy = true;
+       cmd_buffer->state.flush_bits |= AC_BARRIER_SYNC_CP_DMA;
+ 
+       /* Execute cache flushes at the end of command buffers. */
