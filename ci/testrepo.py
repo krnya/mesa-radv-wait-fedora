@@ -96,15 +96,20 @@ def transaction(plan, live=False):
         check_icds(root)
         sp.run([*dnf, "check"], check=True)
 
-    # Exercise the actual shipped client configuration with only the URL redirected.
-    stock_nevras = [f"{n}-{plan['version']}-{plan['release']}.{a}"
-                    for a in ARCHES for n in sorted(EXPECTED[a])]
-    sp.run([*dnf, "--repo=fedora", "--repo=updates", "install", *stock_nevras], check=True)
-    installed(plan["release"])
     custom = list(dnf)
     if live:
+        # A fresh Fedora desktop starts on the base release, often without i686.
+        sp.run([*dnf, "--repo=fedora", "install", "mesa-vulkan-drivers.x86_64",
+                "mesa-libEGL.x86_64", "mesa-libGL.x86_64"], check=True)
+        print("Base Fedora:", run("rpm", "--root", root, "-q", "mesa-vulkan-drivers"))
+        require(not (root / "usr/lib/libvulkan_radeon.so").exists(), "Expected an x86_64-only client")
         sp.run([ROOT / "install-fedora.sh", os.environ["RPM_FINGERPRINT"]], check=True)
     else:
+        # Every candidate build must replace the entire corresponding Fedora set.
+        stock_nevras = [f"{n}-{plan['version']}-{plan['release']}.{a}"
+                        for a in ARCHES for n in sorted(EXPECTED[a])]
+        sp.run([*dnf, "--repo=fedora", "--repo=updates", "install", *stock_nevras], check=True)
+        installed(plan["release"])
         Path("/etc/pki/rpm-gpg").mkdir(parents=True, exist_ok=True)
         Path("/etc/yum.repos.d").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SITE / PUBLIC, Path("/etc/pki/rpm-gpg") / PUBLIC)
@@ -117,6 +122,13 @@ def transaction(plan, live=False):
     candidates = run(*custom, "-q", "--repo=radv-wait", *policy.QUERY)
     policy.check(policy.names(ROOT / "radv-wait.repo"), candidates,
                  run("rpm", "--root", root, "-qa", "--qf", "%{NAME}.%{ARCH} %{EPOCHNUM} %{VERSION} %{RELEASE}\n"))
+    if live:
+        sp.run([*custom, "--refresh", "--best", "upgrade", "mesa-*"], check=True)
+        drivers = ["mesa-vulkan-drivers." + arch for arch in ARCHES]
+        sp.run([*custom, "--best", "install", *drivers], check=True)
+        check_icds(root)
+        print("Published RADV:", run("rpm", "--root", root, "-q", *drivers))
+        sp.run([*custom, "--best", "install", *SUITE], check=True)
     sp.run([*custom, "--refresh", "upgrade"], check=True)
     installed(plan["custom"])
     # Even an optional leaf with no exact Mesa requirement must not mix builds.

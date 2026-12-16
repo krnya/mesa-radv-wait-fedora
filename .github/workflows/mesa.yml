@@ -63,40 +63,27 @@ jobs:
         run: ci/run check
 
   build:
-    name: Recover verified first-release artifacts
     needs: check
-    if: github.event_name == 'push' && needs.check.outputs.mode == 'publish'
+    if: needs.check.outputs.mode != 'skip'
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-    timeout-minutes: 10
+    timeout-minutes: 335
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [x86_64, i686]
+    env:
+      PLAN: ${{ needs.check.outputs.plan }}
+      MODE: ${{ needs.check.outputs.mode }}
+      ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - *checkout
+      - run: ci/run init
+      - name: Recreate signed Koji buildroot, run rpmbuild offline
+        run: ci/run build
+      - if: env.MODE != 'preflight'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          github-token: ${{ github.token }}
-          run-id: 49901165770
-          artifact-ids: '17048998572,17048758524'
-          merge-multiple: true
-          path: ${{ runner.temp }}/mesa/packages
-      - name: Match original build plan and validated inventory before rerunning tests
-        env:
-          PLAN: ${{ needs.check.outputs.plan }}
-        run: |
-          python3 - <<'PYTHON'
-          import hashlib, json, os, pathlib
-          def digest(data):
-              return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-          if digest(json.loads(os.environ["PLAN"])) != "182a7feb4df148d28b62d7c8e336ff0d35bdf8574c91cd16ec8ce289c081a9b0":
-              raise SystemExit("Build inputs changed since initial validation")
-          directory = pathlib.Path(os.environ["RUNNER_TEMP"]) / "mesa/packages"
-          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir()}
-          if digest(hashes) != "aa3c6ce162718377d8f6b27506df8365d3fc79d3e6fffc27d04bb19ff8662624":
-              raise SystemExit("Artifact set differs from original validated RPMs")
-          print("Matched original plan and all", len(hashes), "RPM hashes")
-          PYTHON
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mesa-recovered
+          name: mesa-${{ matrix.arch }}
           path: ${{ runner.temp }}/mesa/packages/*.rpm
           if-no-files-found: error
           retention-days: 1
