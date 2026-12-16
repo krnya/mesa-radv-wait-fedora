@@ -1,0 +1,67 @@
+"""DNF5 Actions protocol. No network, subprocesses or changes to the RPM database."""
+import json
+import re
+import sys
+from functools import cmp_to_key
+
+FIELDS = ["name", "arch", "epoch", "version", "release", "repo_id"]
+SUITE = {"mesa-" + n for n in (
+    "dri-drivers", "dxil-devel", "filesystem", "libEGL", "libEGL-devel", "libGL",
+    "libGL-devel", "libOpenCL", "libOpenCL-devel", "libgbm", "libgbm-devel",
+    "libTeflon", "vulkan-drivers")}
+EXPECTED = {(name, arch) for name in SUITE for arch in ("x86_64", "i686")
+            if (name, arch) != ("mesa-libTeflon", "i686")}
+
+
+def request(domain, fields, filters):
+    print(json.dumps({"op": "get", "domain": domain,
+                      "args": {"output": fields, "filters": filters}}), flush=True)
+    reply = json.loads(sys.stdin.readline())
+    if reply.get("status") != "OK":
+        raise RuntimeError(reply.get("message", "DNF5 query failed"))
+    return reply["return"][domain]
+
+
+def evr(p):
+    return str(p["epoch"] or "0"), p["version"], p["release"]
+
+
+def decision(available, incoming):
+    import rpm
+    incoming = [p for p in incoming if p["name"] in SUITE]
+    for p in incoming:
+        if p["repo_id"] != "radv-wait" or "^rdnawait." not in p["release"]:
+            return f"refusing {p['name']}.{p['arch']} from {p['repo_id']} without wait"
+    ours = [p for p in available if p["repo_id"] == "radv-wait"
+            and re.fullmatch(r".+\.fc45(?:\.\d+)*\^rdnawait\.[1-9]\d*", p["release"])]
+    if not ours:
+        return "signed radv-wait packages unavailable"
+    newest = max(map(evr, ours), key=cmp_to_key(rpm.labelCompare))
+    if {(p["name"], p["arch"]) for p in ours if evr(p) == newest} != EXPECTED:
+        return "incomplete radv-wait multilib repository"
+    for p in available:
+        if (p["name"] in SUITE and p["repo_id"] in ("fedora", "updates")
+                and rpm.labelCompare(evr(p), newest) > 0):
+            return f"waiting for patched Fedora Mesa {p['version']}-{p['release']}"
+    if any(evr(p) != newest for p in incoming):
+        return "transaction does not use the latest complete wait build"
+    return None
+
+
+def main():
+    mesa = {"key": "name", "value": "mesa-*", "operator": "GLOB"}
+    direction = {"key": "direction", "value": "IN"}
+    incoming = request("trans_packages", FIELDS, [direction, mesa])
+    if not any(p["name"] in SUITE for p in incoming):
+        actions = request("trans_packages", ["action"], [direction])
+        if not any(p["action"] == "U" for p in actions):
+            return
+    available = request("packages", FIELDS, [{"key": "available"}, mesa])
+    reason = decision(available, incoming)
+    if reason:
+        print(json.dumps({"op": "stop", "args": {"message": "RADV wait: " + reason +
+              ". Entire transaction cancelled. Check Fedora 45 Mesa in GitHub Actions."}}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

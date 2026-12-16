@@ -100,6 +100,12 @@ def transaction(plan):
     Path("/etc/yum.repos.d").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SITE / PUBLIC, Path("/etc/pki/rpm-gpg") / PUBLIC)
     shutil.copyfile(SITE / "radv-wait.repo", "/etc/yum.repos.d/radv-wait.repo")
+    # Exercise the shipped DNF hook in this alternate installroot as well.
+    hook = Path("/etc/dnf/libdnf5-plugins/actions.d/radv-wait.actions")
+    hook.write_text((SITE / hook.name).read_text().replace("enabled=host-only", "enabled=1"))
+    guard = Path("/usr/local/libexec/radv-wait-guard")
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(SITE / guard.name, guard)
     custom = [*dnf, "--setopt=radv-wait.skip_if_unavailable=False",
               f"--setopt=radv-wait.baseurl={CURRENT.as_uri()}/"]
     sp.run([*custom, "--refresh", "upgrade"], check=True)
@@ -114,6 +120,11 @@ def transaction(plan):
     require(mixed.returncode != 0 and "conflict" in mixed.stderr.lower() and leaf in mixed.stderr,
             f"Expected explicit RPM conflict on a partial downgrade: {mixed.stderr}")
     installed(plan["custom"])
+    denied = sp.run([*(arg for arg in dnf if arg != "-y"), "--disable-repo=radv-wait", "--assumeno", "distro-sync", *SUITE],
+                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    require("RADV wait:" in denied.stdout, f"DNF did not block stock Mesa: {denied.stdout[-2000:]}")
+    installed(plan["custom"])
+    hook.unlink()
     sp.run([*dnf, "--disable-repo=radv-wait", "distro-sync", *SUITE], check=True)
     installed(plan["release"])
 

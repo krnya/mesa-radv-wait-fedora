@@ -10,7 +10,7 @@ on:
       - 'ci/**'
       - 'tests/**'
       - 'radv-navi10-prefetch-wait.patch'
-      - 'radv-wait.repo'
+      - 'radv-wait*'
       - 'mesa-status'
   workflow_dispatch:
     inputs:

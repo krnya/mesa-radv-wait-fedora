@@ -18,7 +18,7 @@ INPUT = WORK / "packages"
 SITE = WORK / "site"
 CURRENT = SITE / TREE
 OLD = WORK / "previous.json"
-STATIC = ("radv-wait.repo", "mesa-status")
+STATIC = ("radv-wait.repo", "mesa-status", "radv-wait-guard", "radv-wait.actions")
 
 
 def filenames(plan):
